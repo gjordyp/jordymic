@@ -1,0 +1,29 @@
+name: Deu problema
+description: Algo não funcionou como devia
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "Esta página é pública. **Não cole** senha, chave, IP, MAC nem e-mail."
+  - type: textarea
+    id: problema
+    attributes:
+      label: O que aconteceu, e o que você esperava?
+    validations:
+      required: true
+  - type: textarea
+    id: passos
+    attributes:
+      label: Como repetir
+  - type: input
+    id: versao
+    attributes:
+      label: Versão do app (aparece em Ajustes)
+    validations:
+      required: true
+  - type: input
+    id: aparelho
+    attributes:
+      label: Celular, versão do Android e modelo da TV ou do aparelho
+    validations:
+      required: true
