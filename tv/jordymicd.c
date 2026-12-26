@@ -1,4 +1,6 @@
+#ifndef _GNU_SOURCE
 #define _GNU_SOURCE
+#endif
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -7,7 +9,9 @@
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
+#ifndef JORDYMIC_APP
 #include <sound/asound.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
@@ -22,18 +26,32 @@
 #define PORTA 47800
 #define TAXA 48000
 #define QUADRO 240
+#ifndef PERIODO
 #define PERIODO 480
+#endif
 #define BUFFER_HW 1920
 #define ALVO_HW 1200
 #define ANEL 64
 #define MAX_CHAVES 8
+#ifndef OCIOSO
+#define OCIOSO -1
+#endif
 #define N_VOZES 4
+#ifdef JORDYMIC_APP
+static char arq_chaves[256], arq_novo[264];
+#define ARQ_CHAVES arq_chaves
+#define ARQ_NOVO arq_novo
+#else
 #define DIR_DADOS "/var/lib/jordymic"
 #define ARQ_CHAVES DIR_DADOS "/chaves"
+#define ARQ_NOVO ARQ_CHAVES ".novo"
+#endif
 
 enum { PROCURA = 1, AQUI, PAREAR, DESAFIO_PAR, PROVA, PAREADO, RECUSADO, OLA, DESAFIO, AUDIO, ESTADO, FIM };
 
+#ifndef JORDYMIC_APP
 static const char *dispositivo = "/dev/snd/pcmC0D7p";
+#endif
 static char nome[32] = "TV LG";
 static int sock;
 static uint8_t chaves[MAX_CHAVES][32];
@@ -62,6 +80,7 @@ static struct voz {
     int16_t bloco[QUADRO], anterior[QUADRO];
 } vozes[N_VOZES];
 static int ocupada;
+static volatile int parar;
 static float saida_ms;
 static uint32_t estouros;
 
@@ -107,15 +126,20 @@ static void le_chaves(void) {
 static void grava_chave(const uint8_t k[32]) {
     if (n_chaves == MAX_CHAVES) { memmove(chaves[0], chaves[1], 32 * (MAX_CHAVES - 1)); n_chaves--; memset(pend, 0, sizeof pend); }
     memcpy(chaves[n_chaves++], k, 32);
+#ifndef JORDYMIC_APP
     mkdir(DIR_DADOS, 0700);
-    int f = open(ARQ_CHAVES ".novo", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+#endif
+    int f = open(ARQ_NOVO, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (f < 0) { perror("chaves"); return; }
     ssize_t t = 32 * n_chaves;
     int ok = write(f, chaves, t) == t && fsync(f) == 0;
     close(f);
-    if (ok) rename(ARQ_CHAVES ".novo", ARQ_CHAVES);
+    if (ok) rename(ARQ_NOVO, ARQ_CHAVES);
 }
 
+#ifdef JORDYMIC_APP
+static void mostra_codigo(const char *codigo) { (void)codigo; }
+#else
 static void mostra_codigo(const char *codigo) {
     char cmd[320];
     snprintf(cmd, sizeof cmd,
@@ -123,9 +147,11 @@ static void mostra_codigo(const char *codigo) {
         "'{\"sourceId\":\"webosbrew\",\"message\":\"JordyMic: codigo %s\"}' >/dev/null 2>&1", codigo);
     if (fork() == 0) { execl("/bin/sh", "sh", "-c", cmd, (char *)NULL); _exit(127); }
 }
+#endif
 
 /* ---------- saída de som ---------- */
 
+#ifndef JORDYMIC_APP
 static void hw_so(struct snd_pcm_hw_params *p, int k, unsigned v) {
     struct snd_interval *i = &p->intervals[k - SNDRV_PCM_HW_PARAM_FIRST_INTERVAL];
     i->min = i->max = v; i->integer = 1;
@@ -158,6 +184,7 @@ static int abre_pcm(void) {
     if (ioctl(f, SNDRV_PCM_IOCTL_PREPARE) < 0) { perror("PREPARE"); close(f); return -1; }
     return f;
 }
+#endif
 
 static const int16_t *quadro(struct voz *v, uint32_t seq) {
     static int16_t tmp[QUADRO];
@@ -252,6 +279,9 @@ static int16_t limita(float x, int varias) {
     return x > 32767 ? 32767 : x < -32768 ? -32768 : (int16_t)x;
 }
 
+#ifdef JORDYMIC_APP
+static void *toca(void *x);
+#else
 static void *toca(void *x) {
     (void)x;
     struct sched_param sp = { .sched_priority = 20 };
@@ -298,6 +328,7 @@ static void *toca(void *x) {
     }
     return NULL;
 }
+#endif
 
 /* ---------- rede ---------- */
 
@@ -438,25 +469,20 @@ static void trata(const uint8_t *b, size_t n, const struct sockaddr_in *de) {
     }
 }
 
-int main(int argc, char **argv) {
-    setvbuf(stdout, NULL, _IOLBF, 0);
-    if (argc > 1) snprintf(nome, sizeof nome, "%s", argv[1]);
-    if (argc > 2) dispositivo = argv[2];
-    signal(SIGCHLD, SIG_IGN); signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN);
-    mlockall(MCL_CURRENT);
-    le_chaves();
+static int escuta(void) {
     sock = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
     int rb = 131072; setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &rb, sizeof rb);
     int tos = 0xC0; setsockopt(sock, IPPROTO_IP, IP_TOS, &tos, sizeof tos);
     struct sockaddr_in eu = { .sin_family = AF_INET, .sin_port = htons(PORTA) };
-    if (bind(sock, (struct sockaddr *)&eu, sizeof eu)) { perror("bind"); return 1; }
-    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 131072);
-    pthread_create(&th, &at, toca, NULL);
-    printf("jordymicd pronto na porta %d, %d celular(es) pareado(s)\n", PORTA, n_chaves);
+    if (bind(sock, (struct sockaddr *)&eu, sizeof eu)) { perror("bind"); return 0; }
+    return 1;
+}
+
+static void atende(void) {
     uint64_t ult_estado = 0;
-    for (;;) {
+    while (!parar) {
         struct pollfd p = { .fd = sock, .events = POLLIN };
-        if (poll(&p, 1, no_ar() ? 100 : par.ativo ? 500 : -1) > 0) {
+        if (poll(&p, 1, no_ar() ? 100 : par.ativo ? 500 : OCIOSO) > 0) {
             uint8_t b[1024]; struct sockaddr_in de; socklen_t dl = sizeof de;
             ssize_t n = recvfrom(sock, b, sizeof b, 0, (struct sockaddr *)&de, &dl);
             if (n > 0) trata(b, (size_t)n, &de);
@@ -475,3 +501,20 @@ int main(int argc, char **argv) {
         }
     }
 }
+
+#ifndef JORDYMIC_APP
+int main(int argc, char **argv) {
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (argc > 1) snprintf(nome, sizeof nome, "%s", argv[1]);
+    if (argc > 2) dispositivo = argv[2];
+    signal(SIGCHLD, SIG_IGN); signal(SIGPIPE, SIG_IGN); signal(SIGHUP, SIG_IGN);
+    mlockall(MCL_CURRENT);
+    le_chaves();
+    if (!escuta()) return 1;
+    pthread_t th; pthread_attr_t at; pthread_attr_init(&at); pthread_attr_setstacksize(&at, 131072);
+    pthread_create(&th, &at, toca, NULL);
+    printf("jordymicd pronto na porta %d, %d celular(es) pareado(s)\n", PORTA, n_chaves);
+    atende();
+    return 0;
+}
+#endif

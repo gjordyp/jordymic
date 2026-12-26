@@ -1,0 +1,6 @@
+<resources>
+    <style name="Palco" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/palco</item>
+    </style>
+    <color name="palco">#17110F</color>
+</resources>
